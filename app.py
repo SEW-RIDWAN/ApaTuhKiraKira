@@ -8,11 +8,11 @@ import sbox_ca_core as ca
 
 st.set_page_config(
     page_title="S-Box CA & Enkripsi Gambar",
-    page_icon="🔐",
+    page_icon=" ",
     layout="wide"
 )
 
-st.title("🔐 S-Box Cellular Automata, Evaluasi Kriptografi & Enkripsi Gambar")
+st.title("S-Box Cellular Automata, Evaluasi Kriptografi & Enkripsi Gambar")
 st.markdown(
     "Menampilkan **Tabel S-Box (16×16)** dan **Inverse S-Box ($S^{-1}$)** dari konstruksi "
     "**Cellular Automata (tanpa polinomial)** maupun **S-Box yang sudah Anda buat**, dilengkapi "
@@ -22,7 +22,7 @@ st.markdown(
 # ==============================================================================
 # SIDEBAR: PILIH SUMBER S-BOX
 # ==============================================================================
-st.sidebar.header("⚙️ Sumber & Konfigurasi S-Box")
+st.sidebar.header("Sumber & Konfigurasi S-Box")
 sbox_source = st.sidebar.radio(
     "Pilih Sumber S-Box:",
     [
@@ -92,9 +92,9 @@ if metrics["is_bijective"]:
         f" | Konstanta Afin `c` = `0x{res['affine_const_byte']:02X}` | Fixed Points = `{res['fixed_points']}`"
         if has_affine and res is not None else ""
     )
-    st.success(f"✅ **S-Box Aktif Valid (Bijektif {metrics['unique_count']}/256)**{info_extra}")
+    st.success(f"**S-Box Aktif Valid (Bijektif {metrics['unique_count']}/256)**{info_extra}")
 
-st.subheader("📊 Ringkasan 7 Metrik Evaluasi Kriptografi")
+st.subheader("Ringkasan 7 Metrik Evaluasi Kriptografi")
 c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
 c1.metric("NL (Avg)", f"{metrics['NL_avg']:.2f}", f"Min: {int(metrics['NL_min'])}")
 c2.metric("BIC-NL (Avg)", f"{metrics['BIC_NL_avg']:.2f}", f"Min: {int(metrics['BIC_NL_min'])}")
@@ -108,20 +108,20 @@ c7.metric("S-VALUE", f"{metrics['S_VALUE']:.4f}", f"Skor: {metrics['S_SCORE']:.1
 # TABS UTAMA
 # ==============================================================================
 tab_img, tab_sbox, tab_inv, tab_aff, tab_nl, tab_sac, tab_ddt = st.tabs([
-    "🖼️ Enkripsi & Dekripsi Gambar + Histogram",
-    "🟦 Tabel S-Box (16×16)",
-    "🔁 Tabel Inverse S-Box (16×16)",
-    "🔢 Matriks Afin (8×8)",
-    "📈 NL & BIC-NL",
-    "🌡️ SAC & BIC-SAC",
-    "📉 LAP, DAP & Radar"
+    "Enkripsi & Dekripsi Gambar + Histogram",
+    "Tabel S-Box (16×16)",
+    "Tabel Inverse S-Box (16×16)",
+    "Matriks Afin (8×8)",
+    "NL & BIC-NL",
+    "SAC & BIC-SAC",
+    "LAP, DAP & Radar"
 ])
 
 # ------------------------------------------------------------------------------
 # TAB 1: ENKRIPSI & DEKRIPSI GAMBAR + VISUALISASI HISTOGRAM
 # ------------------------------------------------------------------------------
 with tab_img:
-    st.subheader("🖼️ Enkripsi & Dekripsi Gambar Pribadi Menggunakan S-Box")
+    st.subheader("Enkripsi & Dekripsi Gambar Pribadi Menggunakan S-Box")
     col_ctrl1, col_ctrl2, col_ctrl3 = st.columns([1.4, 1.2, 1])
 
     with col_ctrl1:
@@ -184,20 +184,20 @@ with tab_img:
 
     dl_c1, dl_c2 = st.columns(2)
     dl_c1.download_button(
-        "⬇️ Unduh Gambar Terenkripsi (.PNG)",
+        "⬇ Unduh Gambar Terenkripsi (.PNG)",
         data=buf_enc.getvalue(),
         file_name="encrypted_sbox_image.png",
         mime="image/png"
     )
     dl_c2.download_button(
-        "⬇️ Unduh Gambar Hasil Dekripsi (.PNG)",
+        "⬇ Unduh Gambar Hasil Dekripsi (.PNG)",
         data=buf_dec.getvalue(),
         file_name="decrypted_sbox_image.png",
         mime="image/png"
     )
 
     # Fitur Dekripsi File Terenkripsi Terpisah
-    with st.expander("🔓 Punya File Gambar Terenkripsi (.PNG) yang Ingin Didekripsi Langsung?"):
+    with st.expander("Punya File Gambar Terenkripsi (.PNG) yang Ingin Didekripsi Langsung?"):
         enc_upload = st.file_uploader(
             "Unggah File Gambar Terenkripsi (.PNG) untuk didekripsi dengan S-Box & Kunci di atas:",
             type=["png"],
@@ -217,7 +217,7 @@ with tab_img:
             buf_rec = io.BytesIO()
             Image.fromarray(recovered_arr).save(buf_rec, format="PNG")
             st.download_button(
-                "⬇️ Unduh Hasil Dekripsi (.PNG)",
+                "⬇ Unduh Hasil Dekripsi (.PNG)",
                 data=buf_rec.getvalue(),
                 file_name="hasil_dekripsi.png",
                 mime="image/png",
@@ -233,7 +233,7 @@ with tab_sbox:
         fmt_s = st.radio("Format Tabel S-Box:", ["Hexadecimal (00–FF)", "Desimal (0–255)"], horizontal=True, key="fmt_s")
         df_sbox = ca.sbox_to_dataframe(sbox, hex_format=fmt_s.startswith("Hex"))
         st.dataframe(df_sbox, use_container_width=True, height=560)
-        st.download_button("⬇️ Unduh Tabel S-Box (CSV)", data=df_sbox.to_csv().encode("utf-8"), file_name="sbox_16x16.csv", mime="text/csv")
+        st.download_button("⬇ Unduh Tabel S-Box (CSV)", data=df_sbox.to_csv().encode("utf-8"), file_name="sbox_16x16.csv", mime="text/csv")
     with col_h1:
         fig_s = ca.plot_sbox_heatmap(sbox, title="Heatmap Matriks S-Box 16×16 (Hex)", cmap="YlGnBu")
         st.pyplot(fig_s)
@@ -251,7 +251,7 @@ with tab_inv:
         fmt_inv = st.radio("Format Tabel Inverse S-Box:", ["Hexadecimal (00–FF)", "Desimal (0–255)"], horizontal=True, key="fmt_inv")
         df_inv = ca.sbox_to_dataframe(inv_sbox, hex_format=fmt_inv.startswith("Hex"))
         st.dataframe(df_inv, use_container_width=True, height=560)
-        st.download_button("⬇️ Unduh Tabel Inverse S-Box (CSV)", data=df_inv.to_csv().encode("utf-8"), file_name="inverse_sbox_16x16.csv", mime="text/csv")
+        st.download_button("⬇ Unduh Tabel Inverse S-Box (CSV)", data=df_inv.to_csv().encode("utf-8"), file_name="inverse_sbox_16x16.csv", mime="text/csv")
     with col_h2:
         fig_inv = ca.plot_sbox_heatmap(inv_sbox, title="Heatmap Matriks Inverse S-Box S⁻¹ 16×16 (Hex)", cmap="PuBuGn")
         st.pyplot(fig_inv)
