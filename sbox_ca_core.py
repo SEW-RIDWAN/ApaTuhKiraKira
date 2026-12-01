@@ -1,22 +1,23 @@
+import json
+import re
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
+from PIL import Image
 
-VERSION = "3.0-CA-AFFINE-INVSBOX"
+VERSION = "4.0-SBOX-IMAGE-HISTOGRAM"
 
 
 # ==============================================================================
 # 1. KONSTRUKSI S-BOX & MATRIKS AFIN CELLULAR AUTOMATA (TANPA POLINOMIAL)
 # ==============================================================================
 def wolfram_rule_bit(rule_num: int, left: int, center: int, right: int) -> int:
-    """Evaluasi transisi 1 sel Elementary Cellular Automata (ECA) berdasarkan nomor Rule (0-255)."""
     neighborhood = (left << 2) | (center << 1) | right
     return (rule_num >> neighborhood) & 1
 
 
 def generate_ca_control_grid(generations: int, seed: int = 42, ctrl_rule: int = 150) -> np.ndarray:
-    """Membangkitkan matriks konstanta putaran 8-sel menggunakan evolusi 1D ECA siklik."""
     state = [(seed >> i) & 1 for i in range(8)]
     if sum(state) == 0:
         state = [1, 0, 1, 1, 0, 0, 1, 0]
@@ -36,7 +37,6 @@ def generate_ca_control_grid(generations: int, seed: int = 42, ctrl_rule: int = 
 
 
 def gf2_matrix_inverse(matrix: np.ndarray) -> np.ndarray:
-    """Menghitung invers matriks biner NxN di atas GF(2) menggunakan eliminasi Gauss-Jordan."""
     n = matrix.shape[0]
     aug = np.hstack([matrix.astype(np.int32) & 1, np.eye(n, dtype=np.int32)])
 
@@ -57,17 +57,13 @@ def gf2_matrix_inverse(matrix: np.ndarray) -> np.ndarray:
     return aug[:, n:]
 
 
-def generate_ca_affine_matrix(seed: int = 42, rule_a: int = 30, rule_b: int = 90) -> tuple:
-    """
-    Membangkitkan Matriks Afin 8x8 yang invertible di GF(2) beserta inversnya (A^-1)
-    dan kandidat vektor konstanta c dari evolusi Cellular Automata (tanpa polinomial).
-    """
+def generate_ca_affine_matrix(seed: int = 42, rule_a: int = 30, rule_b: int = 86) -> tuple:
     state = [((seed * 13 + 7) >> i) & 1 for i in range(8)]
     if sum(state) == 0:
         state = [1, 0, 1, 0, 1, 1, 0, 1]
 
     rows = []
-    basis = {}  # pivot_col -> reduced_row
+    basis = {}
 
     for step in range(256):
         next_state = [0] * 8
@@ -90,7 +86,6 @@ def generate_ca_affine_matrix(seed: int = 42, rule_a: int = 30, rule_b: int = 90
                 basis[int(ones[0])] = reduced
                 rows.append(cand)
 
-    # Fallback jika belum mencapai 8 baris bebas linear
     if len(rows) < 8:
         A = np.eye(8, dtype=np.int32)
         for i in range(8):
@@ -105,8 +100,7 @@ def generate_ca_affine_matrix(seed: int = 42, rule_a: int = 30, rule_b: int = 90
 
 
 def apply_affine_transform(sbox: np.ndarray, A: np.ndarray, c_vec: np.ndarray) -> np.ndarray:
-    """Menerapkan transformasi afin y = (A * x + c) mod 2 pada seluruh elemen S-Box."""
-    bits = np.array([(sbox >> b) & 1 for b in range(8)], dtype=np.int32)  # shape (8, 256)
+    bits = np.array([(sbox >> b) & 1 for b in range(8)], dtype=np.int32)
     transformed_bits = ((A @ bits) % 2) ^ c_vec.reshape(8, 1)
     out = np.zeros(256, dtype=np.int32)
     for b in range(8):
@@ -115,17 +109,65 @@ def apply_affine_transform(sbox: np.ndarray, A: np.ndarray, c_vec: np.ndarray) -
 
 
 def compute_inverse_sbox(sbox: np.ndarray) -> np.ndarray:
-    """Menghitung tabel Inverse S-Box (S^-1) sehingga S^-1[S[x]] = x."""
     sbox = np.asarray(sbox, dtype=np.int32)
-    if len(np.unique(sbox)) != 256:
-        raise ValueError("S-Box tidak bijektif sehingga tidak memiliki invers unik.")
+    if len(sbox) != 256 or len(np.unique(sbox)) != 256:
+        raise ValueError("S-Box harus memiliki tepat 256 nilai unik (0–255) agar memiliki invers.")
     return np.argsort(sbox).astype(np.int32)
 
 
-def ca_evolve_byte(x: int, rule_1: int, rule_2: int, generations: int, ctrl_grid: np.ndarray) -> int:
-    """Reversible Partitioned Elementary Cellular Automata (RP-ECA) non-linear."""
-    cells = [(x >> b) & 1 for b in range(8)]
+def parse_custom_sbox(raw_text: str, is_hex: bool = True) -> np.ndarray:
+    """
+    Mem-parsing S-Box yang sudah dibuat pengguna dari teks, CSV, atau JSON
+    menjadi array numpy 1D berukuran 256 (0-255).
+    """
+    text = raw_text.strip()
+    # Coba parse sebagai JSON terlebih dahulu
+    if text.startswith("{") or text.startswith("["):
+        obj = json.loads(text)
+        if isinstance(obj, dict) and "sbox" in obj:
+            arr = np.array(obj["sbox"], dtype=np.int32).flatten()
+            if len(arr) == 256 and len(np.unique(arr)) == 256:
+                return arr
+        elif isinstance(obj, list):
+            arr = np.array(obj, dtype=np.int32).flatten()
+            if len(arr) == 256 and len(np.unique(arr)) == 256:
+                return arr
 
+    # Tangani format CSV tabel 16x16 dengan header baris/kolom 0..F
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) == 17 and ("," in lines[0] or ";" in lines[0] or "\t" in lines[0]):
+        sep = "," if "," in lines[0] else (";" if ";" in lines[0] else "\t")
+        grid_vals = []
+        for ln in lines[1:]:
+            parts = [p.strip() for p in ln.split(sep)]
+            if len(parts) == 17:
+                parts = parts[1:]  # buang label baris pertama
+            grid_vals.extend(parts)
+        if len(grid_vals) == 256:
+            base = 16 if is_hex else 10
+            arr = np.array([int(v.replace("0x", "").replace("0X", ""), base) for v in grid_vals], dtype=np.int32)
+            if len(np.unique(arr)) == 256 and np.min(arr) == 0 and np.max(arr) == 255:
+                return arr
+
+    # Ekstrak seluruh token angka/hex dari teks bebas
+    tokens = re.findall(r"[0-9a-fA-FxX]+", text)
+    base = 16 if is_hex else 10
+    vals = []
+    for tok in tokens:
+        clean = tok.lower().replace("0x", "")
+        if clean:
+            vals.append(int(clean, base))
+
+    if len(vals) != 256:
+        raise ValueError(f"Jumlah elemen terbaca = {len(vals)} (harus tepat 256 elemen).")
+    arr = np.array(vals, dtype=np.int32)
+    if len(np.unique(arr)) != 256 or np.min(arr) < 0 or np.max(arr) > 255:
+        raise ValueError("S-Box tidak valid: elemen harus unik dalam rentang 0–255 (00–FF).")
+    return arr
+
+
+def ca_evolve_byte(x: int, rule_1: int, rule_2: int, generations: int, ctrl_grid: np.ndarray) -> int:
+    cells = [(x >> b) & 1 for b in range(8)]
     for g in range(generations):
         rule = rule_1 if (g % 2 == 0) else rule_2
         parity = g % 2
@@ -143,7 +185,6 @@ def ca_evolve_byte(x: int, rule_1: int, rule_2: int, generations: int, ctrl_grid
 
 
 def fwht_batch(mat: np.ndarray) -> np.ndarray:
-    """Fast Walsh-Hadamard Transform (FWHT) tervektorisasi."""
     res = mat.astype(np.int32).copy()
     h = 1
     while h < 256:
@@ -158,7 +199,6 @@ def fwht_batch(mat: np.ndarray) -> np.ndarray:
 
 
 def _ca_optimization_cost(sbox: np.ndarray) -> tuple:
-    """Fungsi biaya spektral Walsh untuk memaksimalkan NL dan BIC-NL."""
     funcs = np.empty((36, 256), dtype=np.int32)
     for j in range(8):
         funcs[j] = 1 - 2 * ((sbox >> j) & 1)
@@ -185,10 +225,6 @@ def generate_ca_sbox_with_affine(
     opt_steps: int = 2000,
     use_affine: bool = True
 ) -> dict:
-    """
-    Membangkitkan S-Box 8x8 berbasis Cellular Automata, Matriks Afin 8x8,
-    Invers Matriks Afin 8x8, serta Tabel Inverse S-Box 16x16.
-    """
     eff_generations = max(generations, 12)
     ctrl_grid = generate_ca_control_grid(generations=eff_generations, seed=seed)
     sbox_raw = np.array(
@@ -229,20 +265,16 @@ def generate_ca_sbox_with_affine(
             else:
                 sbox_raw[i], sbox_raw[j] = sbox_raw[j], sbox_raw[i]
 
-    # Bangkitkan Matriks Afin 8x8 & Inversnya dari CA
     A, A_inv, c_vec = generate_ca_affine_matrix(seed=seed, rule_a=rule_1, rule_b=rule_2)
 
     if use_affine:
         x_all = np.arange(256, dtype=np.int32)
         c_init = sum(int(c_vec[b]) << b for b in range(8))
-        # Cari konstanta c berbasis CA yang menghilangkan fixed point & opposite fixed point
-        chosen_c = c_init
         for offset in range(256):
             cand_c = (c_init ^ offset) & 0xFF
             cand_vec = np.array([(cand_c >> b) & 1 for b in range(8)], dtype=np.int32)
             cand_sbox = apply_affine_transform(sbox_raw, A, cand_vec)
             if np.all(cand_sbox != x_all) and np.all(cand_sbox != (x_all ^ 0xFF)):
-                chosen_c = cand_c
                 c_vec = cand_vec
                 sbox = cand_sbox
                 break
@@ -274,20 +306,201 @@ def generate_ca_sbox(
     optimize_nl: bool = True,
     opt_steps: int = 2000
 ) -> np.ndarray:
-    """Wrapper kompatibilitas untuk langsung mengembalikan array S-Box 256 elemen."""
     return generate_ca_sbox_with_affine(
-        rule_1=rule_1,
-        rule_2=rule_2,
-        generations=generations,
-        seed=seed,
-        optimize_nl=optimize_nl,
-        opt_steps=opt_steps,
-        use_affine=True
+        rule_1=rule_1, rule_2=rule_2, generations=generations,
+        seed=seed, optimize_nl=optimize_nl, opt_steps=opt_steps, use_affine=True
     )["sbox"]
 
 
 # ==============================================================================
-# 2. METRIK EVALUASI KRIPTOGRAFI S-BOX
+# 2. ENKRIPSI & DEKRIPSI GAMBAR BERBASIS S-BOX & CELLULAR AUTOMATA
+# ==============================================================================
+def _generate_image_ca_streams(rows: int, cols: int, sbox: np.ndarray, key_seed: int) -> tuple:
+    """
+    Membangkitkan keystream 2D dan vektor inisialisasi (IV) berbasis evolusi
+    Cellular Automata + S-Box untuk difusi gambar berkecepatan tinggi.
+    """
+    # Evolusi CA 16-sel untuk membangkitkan barisan kunci awal
+    state = [((key_seed * 37 + i * 13 + 7) >> (i % 8)) & 1 for i in range(16)]
+    if sum(state) == 0:
+        state[0] = 1
+
+    seq_len = max(rows + cols + 64, 512)
+    key_bytes = np.zeros(seq_len, dtype=np.uint8)
+    for t in range(seq_len):
+        new_st = [0] * 16
+        for idx in range(16):
+            l = state[(idx - 1) % 16]
+            c = state[idx]
+            r = state[(idx + 1) % 16]
+            new_st[idx] = wolfram_rule_bit(30 if (t + idx) % 2 == 0 else 86, l, c, r)
+        state = new_st
+        val = sum(state[b] << b for b in range(8)) ^ sum(state[8 + b] << b for b in range(8))
+        key_bytes[t] = sbox[val & 0xFF]
+
+    r_idx = np.arange(rows, dtype=np.int64)[:, None]
+    c_idx = np.arange(cols, dtype=np.int64)[None, :]
+
+    k1 = sbox[(key_bytes[r_idx % seq_len] ^ key_bytes[(c_idx + 17) % seq_len])].astype(np.uint8)
+    k2 = sbox[(key_bytes[(r_idx * 3 + 5) % seq_len] ^ key_bytes[(c_idx * 5 + 11) % seq_len])].astype(np.uint8)
+    iv_col = key_bytes[(np.arange(rows) * 7 + 3) % seq_len].astype(np.uint8)
+    iv_row = key_bytes[(np.arange(cols) * 11 + 9) % seq_len].astype(np.uint8)
+    return k1, k2, iv_col, iv_row
+
+
+def encrypt_image_sbox(
+    img_array: np.ndarray,
+    sbox: np.ndarray,
+    key_seed: int = 12345,
+    mode: str = "S-Box + Difusi CA (2D-CBC)"
+) -> np.ndarray:
+    """
+    Mengenkripsi array gambar (Grayscale 2D atau RGB 3D) menggunakan S-Box.
+    - Mode 'S-Box + Difusi CA (2D-CBC)': menggabungkan substitusi S-Box dengan
+      difusi berantai 2 arah berbasis CA sehingga histogram menjadi datar/seragam.
+    - Mode 'Substitusi S-Box Murni (ECB)': pemetaan langsung pixel -> SBox[pixel].
+    """
+    sbox_u8 = np.asarray(sbox, dtype=np.uint8)
+    orig_shape = img_array.shape
+    plain_2d = img_array.reshape(orig_shape[0], -1).astype(np.uint8)
+
+    if mode.startswith("Substitusi"):
+        cipher_2d = sbox_u8[plain_2d]
+        return cipher_2d.reshape(orig_shape)
+
+    rows, cols = plain_2d.shape
+    k1, k2, iv_col, iv_row = _generate_image_ca_streams(rows, cols, sbox_u8, key_seed)
+
+    # Tahap 1: Difusi Horizontal (kolom ke kolom) + Substitusi S-Box
+    temp = np.empty_like(plain_2d)
+    state_h = iv_col.copy()
+    for c in range(cols):
+        state_h = sbox_u8[plain_2d[:, c] ^ state_h ^ k1[:, c]]
+        temp[:, c] = state_h
+
+    # Tahap 2: Difusi Vertikal (baris ke baris) + Substitusi S-Box
+    cipher_2d = np.empty_like(plain_2d)
+    state_v = iv_row.copy()
+    for r in range(rows):
+        state_v = sbox_u8[temp[r, :] ^ state_v ^ k2[r, :]]
+        cipher_2d[r, :] = state_v
+
+    return cipher_2d.reshape(orig_shape)
+
+
+def decrypt_image_sbox(
+    cipher_array: np.ndarray,
+    sbox: np.ndarray,
+    key_seed: int = 12345,
+    mode: str = "S-Box + Difusi CA (2D-CBC)"
+) -> np.ndarray:
+    """
+    Mendekripsi array gambar terenkripsi kembali ke gambar asli menggunakan Inverse S-Box (S^-1).
+    """
+    sbox_u8 = np.asarray(sbox, dtype=np.uint8)
+    inv_sbox_u8 = compute_inverse_sbox(sbox_u8).astype(np.uint8)
+
+    orig_shape = cipher_array.shape
+    cipher_2d = cipher_array.reshape(orig_shape[0], -1).astype(np.uint8)
+
+    if mode.startswith("Substitusi"):
+        plain_2d = inv_sbox_u8[cipher_2d]
+        return plain_2d.reshape(orig_shape)
+
+    rows, cols = cipher_2d.shape
+    k1, k2, iv_col, iv_row = _generate_image_ca_streams(rows, cols, sbox_u8, key_seed)
+
+    # Balikkan Tahap 2: Invers Difusi Vertikal menggunakan inv_sbox
+    temp = np.empty_like(cipher_2d)
+    prev_v = iv_row.copy()
+    for r in range(rows):
+        curr_v = cipher_2d[r, :]
+        temp[r, :] = inv_sbox_u8[curr_v] ^ prev_v ^ k2[r, :]
+        prev_v = curr_v
+
+    # Balikkan Tahap 1: Invers Difusi Horizontal menggunakan inv_sbox
+    plain_2d = np.empty_like(cipher_2d)
+    prev_h = iv_col.copy()
+    for c in range(cols):
+        curr_h = temp[:, c]
+        plain_2d[:, c] = inv_sbox_u8[curr_h] ^ prev_h ^ k1[:, c]
+        prev_h = curr_h
+
+    return plain_2d.reshape(orig_shape)
+
+
+def compute_shannon_entropy(img_array: np.ndarray) -> float:
+    """Menghitung Entropi Shannon (ideal untuk gambar terenkripsi 8-bit = 8.0000)."""
+    counts = np.bincount(img_array.flatten(), minlength=256)
+    probs = counts[counts > 0] / float(img_array.size)
+    return float(-np.sum(probs * np.log2(probs)))
+
+
+def create_sample_image(width: int = 256, height: int = 256) -> np.ndarray:
+    """Membuat gambar contoh default jika pengguna belum mengunggah gambar pribadi."""
+    x = np.linspace(0, 255, width, dtype=np.uint8)
+    y = np.linspace(0, 255, height, dtype=np.uint8)
+    xv, yv = np.meshgrid(x, y)
+    r = xv
+    g = yv
+    b = ((xv.astype(np.int32) + yv.astype(np.int32)) // 2).astype(np.uint8)
+    img = np.stack([r, g, b], axis=-1)
+    # Tambahkan kotak geometris di tengah
+    img[64:192, 64:192] = [30, 144, 255]
+    img[96:160, 96:160] = [255, 215, 0]
+    return img
+
+
+def plot_image_encryption_and_histograms(
+    orig_img: np.ndarray,
+    enc_img: np.ndarray,
+    dec_img: np.ndarray
+) -> plt.Figure:
+    """
+    Visualisasi 2x3:
+    - Baris 1: Gambar Asli | Gambar Terenkripsi | Gambar Hasil Dekripsi
+    - Baris 2: Histogram Gambar Asli | Histogram Terenkripsi | Histogram Hasil Dekripsi
+    """
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8.2))
+    stages = [
+        (orig_img, f"Gambar Asli\n(Entropi: {compute_shannon_entropy(orig_img):.4f})"),
+        (enc_img, f"Gambar Terenkripsi\n(Entropi: {compute_shannon_entropy(enc_img):.4f})"),
+        (dec_img, f"Gambar Hasil Dekripsi\n(Entropi: {compute_shannon_entropy(dec_img):.4f})"),
+    ]
+
+    for col_idx, (img, title) in enumerate(stages):
+        ax_img = axes[0, col_idx]
+        ax_hist = axes[1, col_idx]
+
+        if img.ndim == 2:
+            ax_img.imshow(img, cmap="gray", vmin=0, vmax=255)
+            hist_vals = np.bincount(img.flatten(), minlength=256)
+            ax_hist.plot(range(256), hist_vals, color="#1e293b", linewidth=1.4, label="Grayscale")
+            ax_hist.fill_between(range(256), hist_vals, color="#64748b", alpha=0.25)
+        else:
+            ax_img.imshow(img)
+            colors = [("#dc2626", "Red (R)"), ("#16a34a", "Green (G)"), ("#2563eb", "Blue (B)")]
+            for ch_i, (clr, lbl) in enumerate(colors):
+                hist_ch = np.bincount(img[:, :, ch_i].flatten(), minlength=256)
+                ax_hist.plot(range(256), hist_ch, color=clr, linewidth=1.3, alpha=0.88, label=lbl)
+                ax_hist.fill_between(range(256), hist_ch, color=clr, alpha=0.10)
+
+        ax_img.set_title(title, fontsize=11.5, fontweight="bold")
+        ax_img.axis("off")
+
+        ax_hist.set_title("Distribusi Histogram Piksel (0–255)", fontsize=10.5, fontweight="bold")
+        ax_hist.set_xlabel("Intensitas Piksel")
+        ax_hist.set_ylabel("Frekuensi Piksel")
+        ax_hist.set_xlim(0, 255)
+        ax_hist.grid(True, linestyle=":", alpha=0.5)
+        ax_hist.legend(loc="upper right", fontsize=8.5)
+
+    plt.tight_layout()
+    return fig
+
+
+# ==============================================================================
+# 3. METRIK EVALUASI KRIPTOGRAFI S-BOX
 # ==============================================================================
 def fwht(a: np.ndarray) -> np.ndarray:
     res = a.astype(np.int64).copy()
@@ -407,10 +620,9 @@ def evaluate_sbox(sbox: np.ndarray) -> dict:
 
 
 # ==============================================================================
-# 3. KONVERSI TABEL & VISUALISASI (S-BOX, INVERSE S-BOX, MATRIKS AFIN)
+# 4. TABEL & VISUALISASI MATRIKS KRIPTOGRAFI
 # ==============================================================================
 def sbox_to_dataframe(sbox: np.ndarray, hex_format: bool = True) -> pd.DataFrame:
-    """Mengonversi S-Box atau Inverse S-Box 256 elemen menjadi tabel 16x16."""
     grid = sbox.reshape(16, 16)
     labels = [f"{i:X}" for i in range(16)]
     if hex_format:
@@ -420,7 +632,6 @@ def sbox_to_dataframe(sbox: np.ndarray, hex_format: bool = True) -> pd.DataFrame
 
 
 def affine_to_dataframe(matrix: np.ndarray, c_vec: np.ndarray = None) -> pd.DataFrame:
-    """Mengonversi Matriks Afin 8x8 (dan opsional vektor konstanta c) ke DataFrame."""
     df = pd.DataFrame(
         matrix.astype(int),
         index=[f"y{i}" for i in range(8)],
@@ -433,18 +644,18 @@ def affine_to_dataframe(matrix: np.ndarray, c_vec: np.ndarray = None) -> pd.Data
 
 def get_summary_table(metrics: dict) -> pd.DataFrame:
     rows = [
-        {"Metrik": "NL (Nonlinearity - Avg / Min)", "Nilai S-Box CA": f"{metrics['NL_avg']:.2f} (Min: {metrics['NL_min']:.0f})", "Referensi Ideal / AES": "112.00 (Maks Teoritis)", "Keterangan": "Ketahanan terhadap kriptanalisis linear"},
-        {"Metrik": "BIC-NL (Avg / Min)", "Nilai S-Box CA": f"{metrics['BIC_NL_avg']:.2f} (Min: {metrics['BIC_NL_min']:.0f})", "Referensi Ideal / AES": "112.00", "Keterangan": "Independensi non-linear antar pasangan bit"},
-        {"Metrik": "SAC (Strict Avalanche Criterion)", "Nilai S-Box CA": f"{metrics['SAC']:.4f} (Offset: {metrics['SAC_offset']:.4f})", "Referensi Ideal / AES": "0.5000 (AES: 0.5049)", "Keterangan": "Efek longsoran perubahan 1 bit input"},
-        {"Metrik": "BIC-SAC", "Nilai S-Box CA": f"{metrics['BIC_SAC']:.4f}", "Referensi Ideal / AES": "0.5000 (AES: 0.5046)", "Keterangan": "Independensi efek longsoran pasangan bit"},
-        {"Metrik": "LAP (Linear Approx. Prob.)", "Nilai S-Box CA": f"{metrics['LAP']:.6f}", "Referensi Ideal / AES": "0.062500 (16/256)", "Keterangan": "Bias probabilitas aproksimasi linear maks"},
-        {"Metrik": "DAP (Differential Approx. Prob.)", "Nilai S-Box CA": f"{metrics['DAP']:.6f} (DU={metrics['Diff_Uniformity']})", "Referensi Ideal / AES": "0.015625 (4/256)", "Keterangan": "Probabilitas diferensial output maks"},
-        {"Metrik": "S-VALUE (Avalanche Sensitivity / Score)", "Nilai S-Box CA": f"{metrics['S_VALUE']:.4f} bit (Skor: {metrics['S_SCORE']:.1f}%)", "Referensi Ideal / AES": "4.0000 bit (100%)", "Keterangan": "Rata-rata bit berubah (8 x SAC) & skor total"},
+        {"Metrik": "NL (Nonlinearity - Avg / Min)", "Nilai S-Box": f"{metrics['NL_avg']:.2f} (Min: {metrics['NL_min']:.0f})", "Referensi Ideal / AES": "112.00 (Maks Teoritis)", "Keterangan": "Ketahanan terhadap kriptanalisis linear"},
+        {"Metrik": "BIC-NL (Avg / Min)", "Nilai S-Box": f"{metrics['BIC_NL_avg']:.2f} (Min: {metrics['BIC_NL_min']:.0f})", "Referensi Ideal / AES": "112.00", "Keterangan": "Independensi non-linear antar pasangan bit"},
+        {"Metrik": "SAC (Strict Avalanche Criterion)", "Nilai S-Box": f"{metrics['SAC']:.4f} (Offset: {metrics['SAC_offset']:.4f})", "Referensi Ideal / AES": "0.5000 (AES: 0.5049)", "Keterangan": "Efek longsoran perubahan 1 bit input"},
+        {"Metrik": "BIC-SAC", "Nilai S-Box": f"{metrics['BIC_SAC']:.4f}", "Referensi Ideal / AES": "0.5000 (AES: 0.5046)", "Keterangan": "Independensi efek longsoran pasangan bit"},
+        {"Metrik": "LAP (Linear Approx. Prob.)", "Nilai S-Box": f"{metrics['LAP']:.6f}", "Referensi Ideal / AES": "0.062500 (16/256)", "Keterangan": "Bias probabilitas aproksimasi linear maks"},
+        {"Metrik": "DAP (Differential Approx. Prob.)", "Nilai S-Box": f"{metrics['DAP']:.6f} (DU={metrics['Diff_Uniformity']})", "Referensi Ideal / AES": "0.015625 (4/256)", "Keterangan": "Probabilitas diferensial output maks"},
+        {"Metrik": "S-VALUE (Avalanche Sensitivity / Score)", "Nilai S-Box": f"{metrics['S_VALUE']:.4f} bit (Skor: {metrics['S_SCORE']:.1f}%)", "Referensi Ideal / AES": "4.0000 bit (100%)", "Keterangan": "Rata-rata bit berubah (8 x SAC) & skor total"},
     ]
     return pd.DataFrame(rows)
 
 
-def plot_sbox_heatmap(sbox: np.ndarray, title: str = "Matriks S-Box 16×16 Cellular Automata (Hex)", cmap: str = "YlGnBu") -> plt.Figure:
+def plot_sbox_heatmap(sbox: np.ndarray, title: str = "Matriks S-Box 16×16 (Hex)", cmap: str = "YlGnBu") -> plt.Figure:
     grid = sbox.reshape(16, 16)
     labels = [f"{i:X}" for i in range(16)]
     annot_hex = np.vectorize(lambda v: f"{v:02X}")(grid)
@@ -463,33 +674,16 @@ def plot_sbox_heatmap(sbox: np.ndarray, title: str = "Matriks S-Box 16×16 Cellu
 
 
 def plot_affine_matrices(A: np.ndarray, c_vec: np.ndarray, A_inv: np.ndarray) -> plt.Figure:
-    """Visualisasi Matriks Afin A (8x8), Vektor Konstanta c (8x1), dan Invers Matriks Afin A^-1 (8x8)."""
     fig, axes = plt.subplots(1, 3, figsize=(13, 4.5), gridspec_kw={"width_ratios": [1, 0.28, 1]})
-
-    sns.heatmap(
-        A, annot=True, fmt="d", cmap="Blues", cbar=False,
-        xticklabels=[f"x{j}" for j in range(8)],
-        yticklabels=[f"y{i}" for i in range(8)],
-        linewidths=1, linecolor="#cbd5e1", ax=axes[0]
-    )
+    sns.heatmap(A, annot=True, fmt="d", cmap="Blues", cbar=False, xticklabels=[f"x{j}" for j in range(8)], yticklabels=[f"y{i}" for i in range(8)], linewidths=1, linecolor="#cbd5e1", ax=axes[0])
     axes[0].set_title("Matriks Afin A (8×8 di GF(2))", fontsize=11.5, fontweight="bold")
 
     c_byte = sum(int(c_vec[b]) << b for b in range(8))
-    sns.heatmap(
-        c_vec.reshape(8, 1), annot=True, fmt="d", cmap="Oranges", cbar=False,
-        xticklabels=["c"], yticklabels=[f"b{i}" for i in range(8)],
-        linewidths=1, linecolor="#cbd5e1", ax=axes[1]
-    )
+    sns.heatmap(c_vec.reshape(8, 1), annot=True, fmt="d", cmap="Oranges", cbar=False, xticklabels=["c"], yticklabels=[f"b{i}" for i in range(8)], linewidths=1, linecolor="#cbd5e1", ax=axes[1])
     axes[1].set_title(f"Konstanta c\n(0x{c_byte:02X})", fontsize=11, fontweight="bold")
 
-    sns.heatmap(
-        A_inv, annot=True, fmt="d", cmap="Purples", cbar=False,
-        xticklabels=[f"y{j}" for j in range(8)],
-        yticklabels=[f"x{i}" for i in range(8)],
-        linewidths=1, linecolor="#cbd5e1", ax=axes[2]
-    )
+    sns.heatmap(A_inv, annot=True, fmt="d", cmap="Purples", cbar=False, xticklabels=[f"y{j}" for j in range(8)], yticklabels=[f"x{i}" for i in range(8)], linewidths=1, linecolor="#cbd5e1", ax=axes[2])
     axes[2].set_title("Invers Matriks Afin A⁻¹ (8×8 di GF(2))", fontsize=11.5, fontweight="bold")
-
     plt.tight_layout()
     return fig
 
