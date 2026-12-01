@@ -14,7 +14,7 @@ st.set_page_config(
 
 st.title("🔐 S-Box Cellular Automata, Evaluasi Kriptografi & Enkripsi Gambar")
 st.markdown(
-    "Aplikasi menampilkan **Tabel S-Box (16×16)** dan **Inverse S-Box ($S^{-1}$)** dari konstruksi "
+    "Menampilkan **Tabel S-Box (16×16)** dan **Inverse S-Box ($S^{-1}$)** dari konstruksi "
     "**Cellular Automata (tanpa polinomial)** maupun **S-Box yang sudah Anda buat**, dilengkapi "
     "**7 Metrik Validitas Kriptografi** serta **Enkripsi & Dekripsi Gambar + Visualisasi Histogram**."
 )
@@ -257,26 +257,6 @@ with tab_inv:
         st.pyplot(fig_inv)
         plt.close(fig_inv)
 
-# ------------------------------------------------------------------------------
-# TAB 4: MATRIKS AFIN (8x8)
-# ------------------------------------------------------------------------------
-with tab_aff:
-    if has_affine and res is not None:
-        A = res["affine_matrix"]
-        A_inv = res["inv_affine_matrix"]
-        c_vec = res["affine_const_vec"]
-        col_a1, col_a2 = st.columns([1, 1.35])
-        with col_a1:
-            st.markdown("#### Matriks Afin $\mathbf{A}$ (8×8) & Konstanta $\mathbf{c}$")
-            st.dataframe(ca.affine_to_dataframe(A, c_vec), use_container_width=True)
-            st.markdown("#### Invers Matriks Afin $\mathbf{A}^{-1}$ (8×8)")
-            st.dataframe(ca.affine_to_dataframe(A_inv), use_container_width=True)
-        with col_a2:
-            fig_aff = ca.plot_affine_matrices(A, c_vec, A_inv)
-            st.pyplot(fig_aff)
-            plt.close(fig_aff)
-    else:
-        st.info("Matriks Afin 8×8 tersedia saat menggunakan mode pembangkitan Cellular Automata.")
 
 # ------------------------------------------------------------------------------
 # TAB 5, 6, 7: VISUALISASI KRIPTOGRAFI
